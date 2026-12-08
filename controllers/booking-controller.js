@@ -337,10 +337,6 @@ module.exports = {
       });
 
       await newBooking.save();
-      console.log({ newBooking });
-
-      const language = req.body.gobusly_language || "en";
-      sendInvoice(req.body.payment_intent_id, newBooking, language, operator);
 
       ticket.number_of_tickets -= total_passengers.length;
       await ticket.save()
@@ -360,6 +356,8 @@ module.exports = {
       //   }
       // }
 
+      const language = req.body.gobusly_language || "en";
+      await sendInvoice(req.body.payment_intent_id, newBooking, language, operator);
       ok(res, "Booking was successfull", newBooking);
     } catch (error) {
       server_error(res, error.message, null);
@@ -1405,7 +1403,7 @@ module.exports = {
             passengerEmail: passengerEmailResult,
             operatorEmail: operatorEmailResult,
           },
-          message: "E-ticket generated but passenger email was not sent"
+          message: "Passenger e-ticket email was not sent to all recipients"
         });
       }
 
@@ -1426,7 +1424,13 @@ module.exports = {
 
 async function sendInvoice(payment_intent_id, newBooking, language, operator) {
   try {
-    await sendBookingConfirmationEmailWithAttachment(newBooking, language);
+    const result = await sendBookingConfirmationEmailWithAttachment(newBooking, language);
+    if (!result.success) {
+      console.error("Paid booking e-ticket delivery failed", {
+        bookingId: newBooking._id,
+        reason: result.reason,
+      });
+    }
 
     if (newBooking.metadata?.payment_processor !== "Halkbank") {
       const charge = await stripe.charges.list({

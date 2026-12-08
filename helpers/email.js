@@ -166,7 +166,11 @@ const sendBookingReceiptEmail = async (receipt_url, passengerEmail, language) =>
 };
 
 
-const sendBookingConfirmationEmailWithAttachment = async (booking, language = 'en') => {
+const sendBookingConfirmationEmailWithAttachment = async (
+  booking,
+  language = 'en',
+  { transport = transporter, from = process.env.EMAIL_FROM, storeFiles = true } = {}
+) => {
   try {
     if (!booking?.passengers || booking.passengers.length === 0) {
       return { success: false, reason: 'no_passengers' };
@@ -184,13 +188,15 @@ const sendBookingConfirmationEmailWithAttachment = async (booking, language = 'e
     const normalizedLanguage = String(language || 'en').toLowerCase();
     const t = sendBookingConfirmationEmailWithAttachmentTranslations[normalizedLanguage] || sendBookingConfirmationEmailWithAttachmentTranslations.en;
 
-    const passengerTickets = await generateETicket(booking, normalizedLanguage);
+    const passengerTickets = await generateETicket(booking, normalizedLanguage, { storeFiles });
 
-    if (passengerTickets.length === 0) {
-      console.warn("Booking confirmation email will be sent without PDF attachments", {
+    if (passengerTickets.length !== booking.passengers.length) {
+      console.error("Booking confirmation PDF generation incomplete", {
         bookingId: getPublicBookingId(booking),
-        recipientCount: recipients.length,
+        expected: booking.passengers.length,
+        generated: passengerTickets.length,
       });
+      return { success: false, reason: 'incomplete_pdf_attachments' };
     }
 
     const attachments = passengerTickets.map(ticket => ({
@@ -200,7 +206,7 @@ const sendBookingConfirmationEmailWithAttachment = async (booking, language = 'e
     }));
 
     const mailOptions = {
-      from: process.env.EMAIL_FROM,
+      from,
       to: recipients[0],
       bcc: recipients.slice(1),
       subject: interpolate(t.emailSubject, { count: booking.passengers.length }),
@@ -231,12 +237,9 @@ const sendBookingConfirmationEmailWithAttachment = async (booking, language = 'e
                   `).join('')}
               </div>
 
-              ${attachments.length > 0
-                ? `<p><strong>${t.attached}</strong> ${interpolate(t.attachmentDescription, { count: passengerTickets.length })}</p>`
-                : `<p>Your booking is confirmed. You can download your e-ticket from your booking page.</p>`}
-              
-              ${attachments.length > 0 ? `<p>${t.ticketInstructions}</p>` : ''}
-              
+              <p><strong>${t.attached}</strong> ${interpolate(t.attachmentDescription, { count: attachments.length })}</p>
+              <p>${t.ticketInstructions}</p>
+
               <p>${interpolate(t.journeyWish, { operator: booking.operator?.name || t.fallbackOperator })}</p>
               
               <div style="margin-top: 30px; font-size: 12px; color: #666;">
@@ -244,10 +247,18 @@ const sendBookingConfirmationEmailWithAttachment = async (booking, language = 'e
               </div>
           </div>
           `,
-      attachments: attachments.length > 0 ? attachments : undefined
+      attachments
     };
 
-    const sent = await transporter.sendMail(mailOptions);
+    const sent = await transport.sendMail(mailOptions);
+    if (sent.rejected?.length) {
+      console.error("Booking confirmation SMTP rejected recipients", {
+        bookingId: getPublicBookingId(booking),
+        rejectedCount: sent.rejected.length,
+      });
+      return { success: false, reason: 'recipients_rejected', attachmentCount: attachments.length };
+    }
+
     console.log("Booking confirmation email sent", {
       bookingId: getPublicBookingId(booking),
       messageId: sent.messageId,

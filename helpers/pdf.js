@@ -1,6 +1,4 @@
 const htmlToPdf = require('html-pdf-node');
-const { storage } = require("../appwrite/appwrite.config");
-const { InputFile } = require("node-appwrite/file");
 const moment = require("moment-timezone");
 const QRCode = require('qrcode');
 const fs = require('fs');
@@ -74,7 +72,7 @@ const getUtcDepartureTime = (booking) => {
     return moment.utc(booking?.departure_date).format('HH:mm');
 };
 
-const generateETicket = async (booking, language = 'en') => {
+const generateETicket = async (booking, language = 'en', { storeFiles = true } = {}) => {
     const t = generateETicketTranslations[language] || generateETicketTranslations.en;
 
     const publicBookingId = getPublicBookingId(booking);
@@ -112,7 +110,6 @@ const generateETicket = async (booking, language = 'en') => {
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
             <title>${interpolate(t.ticketTitle, { number: i + 1 })}</title>
             <style>
-                @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap');
                 * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Inter', sans-serif; }
                 body { background-color: #ffffff; color: #1e293b; line-height: 1.5; }
                 .container { max-width: 800px; margin: 0 auto; background: white; border: 1px solid #dbeafe; border-radius: 0.5rem; overflow: hidden; }
@@ -304,27 +301,26 @@ const generateETicket = async (booking, language = 'en') => {
 
         try {
             const pdfBuffer = await htmlToPdf.generatePdf(file, options);
-            const fileId = `ticket_passenger_${i + 1}_${Date.now()}`;
-            const fileName = `${fileId}.pdf`;
-            let ticketBuffer = pdfBuffer;
-
-            try {
-                const inputFile = InputFile.fromBuffer(pdfBuffer, fileName);
-                await storage.createFile("6776d4b70037ef9e499f", fileId, inputFile);
-                const retrievedFile = await storage.getFileDownload('6776d4b70037ef9e499f', fileId);
-                ticketBuffer = Buffer.from(retrievedFile);
-            } catch (storageError) {
-                console.warn("Failed to store e-ticket PDF; using generated PDF buffer", {
-                    bookingId: publicBookingId,
-                    passengerIndex: i + 1,
-                    error: storageError?.message || storageError
-                });
+            if (storeFiles) {
+                try {
+                    const { storage } = require("../appwrite/appwrite.config");
+                    const { InputFile } = require("node-appwrite/file");
+                    const fileId = `ticket_passenger_${i + 1}_${Date.now()}`;
+                    const inputFile = InputFile.fromBuffer(pdfBuffer, `${fileId}.pdf`);
+                    await storage.createFile("6776d4b70037ef9e499f", fileId, inputFile);
+                } catch (storageError) {
+                    console.warn("Failed to store e-ticket PDF; using generated PDF buffer", {
+                        bookingId: publicBookingId,
+                        passengerIndex: i + 1,
+                        error: storageError?.message || storageError
+                    });
+                }
             }
 
             results.push({
                 passengerIndex: i + 1,
                 passengerName: passenger.full_name,
-                retrievedFile: Buffer.from(ticketBuffer),
+                retrievedFile: Buffer.from(pdfBuffer),
                 fileName: `e-ticket-passenger-${i + 1}-${String(passenger.full_name || 'passenger').replace(/\s+/g, '-')}.pdf`
             });
         } catch (error) {
@@ -875,6 +871,8 @@ const generateSingleETicket = async (booking) => {
         const fileId = `ticket_${Date.now()}`;
         const fileName = `${fileId}.pdf`;
 
+        const { storage } = require("../appwrite/appwrite.config");
+        const { InputFile } = require("node-appwrite/file");
         const inputFile = InputFile.fromBuffer(pdfBuffer, fileName);
 
         const result = await storage.createFile(
