@@ -39,7 +39,7 @@ const pendingPaymentSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ["pending", "processing", "approved", "failed"],
+      enum: ["pending", "processing", "approved", "failed", "review"],
       default: "pending",
       index: true,
     },

@@ -254,7 +254,7 @@ module.exports = {
       console.log({ ticket });
 
       if (total_passengers.length > ticket.number_of_tickets) {
-        bad_request(res, "Not enough seats left for the requested number of passengers");
+        return bad_request(res, "Not enough seats left for the requested number of passengers");
       }
 
       const user_id = req.params.user_id;

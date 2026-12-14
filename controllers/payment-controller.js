@@ -1,5 +1,6 @@
 require("dotenv").config();
 const crypto = require("crypto");
+const { createHalkbankHash, verifyHalkbankCallbackHash } = require("../functions/halkbank-hash");
 const axios = require("axios");
 const stripe = require("stripe")(process.env.STRIPE_SECRET_KEY);
 const { default: mongoose } = require("mongoose");
@@ -112,24 +113,6 @@ function validateWalletPayment({ bookingRequests, userId, walletUsedInCents }) {
     }
 }
 
-function escapeHashValue(value) {
-    return String(value ?? "")
-        .replace(/\\/g, "\\\\")
-        .replace(/\|/g, "\\|");
-}
-
-function createHalkbankHash(params, storeKey) {
-    const hashData = Object.keys(params)
-        .sort()
-        .map((key) => escapeHashValue(params[key]))
-        .join("|");
-
-    return crypto
-        .createHash("sha512")
-        .update(`${hashData}|${storeKey}`, "utf8")
-        .digest("base64");
-}
-
 function getHalkbankAmountInMkd(amount, currency = "EUR", rates = {}) {
     const normalizedCurrency = String(currency || "EUR").toUpperCase();
 
@@ -173,30 +156,6 @@ function getHalkbankPaymentBreakdown(bookingRequests) {
             breakdown.reduce((sum, item) => sum + item.halkbankAmountMkd, 0).toFixed(2),
         ),
     };
-}
-
-function verifyHalkbankCallbackHash(body, storeKey) {
-    const responseHash = body.HASH || body.hash;
-    const hashParams = body.HASHPARAMS || body.HASH_PARAMS;
-
-    if (!responseHash || !hashParams) return false;
-
-    const hashParamsVal = body.HASHPARAMSVAL || String(hashParams)
-        .split(":")
-        .filter(Boolean)
-        .map((key) => String(body[key] ?? ""))
-        .join("");
-
-    const calculatedHash = crypto
-        .createHash("sha512")
-        .update(`${hashParamsVal}${storeKey}`, "utf8")
-        .digest("base64");
-
-    try {
-        return crypto.timingSafeEqual(Buffer.from(calculatedHash), Buffer.from(responseHash));
-    } catch (error) {
-        return false;
-    }
 }
 
 function sendPaymentRedirect(res, url, title) {
@@ -348,9 +307,10 @@ module.exports = {
     halkbankCallback: async (req, res) => {
         const frontendUrl = getFrontendUrl();
 
+        const bankResponse = req.body || {};
+        const orderId = bankResponse.oid || bankResponse.OID;
+
         try {
-            const bankResponse = req.body || {};
-            const orderId = bankResponse.oid || bankResponse.OID;
             const responseStatus = bankResponse.Response || bankResponse.response;
             const errorMessage = bankResponse.ErrMsg || bankResponse.mdErrorMsg || "Payment declined";
 
@@ -364,11 +324,7 @@ module.exports = {
 
             const storeKey = getRequiredEnv("HALKBANK_STORE_KEY");
             if (!verifyHalkbankCallbackHash(bankResponse, storeKey)) {
-                await PendingPayment.findOneAndUpdate(
-                    { orderId, status: { $ne: "approved" } },
-                    { status: "failed", bankResponse, failureMessage: "Invalid Halkbank callback hash" },
-                );
-
+                console.warn("Halkbank callback verification failed", { orderId });
                 return sendPaymentRedirect(
                     res,
                     `${frontendUrl}/checkout/error?paymentId=${encodeURIComponent(orderId)}&error=invalid_hash`,
@@ -378,7 +334,7 @@ module.exports = {
 
             if (responseStatus !== "Approved") {
                 await PendingPayment.findOneAndUpdate(
-                    { orderId, status: { $ne: "approved" } },
+                    { orderId, status: "pending" },
                     { status: "failed", bankResponse, failureMessage: errorMessage },
                 );
 
@@ -453,7 +409,7 @@ module.exports = {
                             pendingPayment.walletApplied = false;
                         }
 
-                        pendingPayment.status = "failed";
+                        pendingPayment.status = "review";
                         pendingPayment.failureMessage = processingError.message;
                         await pendingPayment.save();
                         throw processingError;
@@ -463,17 +419,24 @@ module.exports = {
                 }
             }
 
-            const firstBookingId = pendingPayment.createdBookingIds?.[0]?.toString() || "";
+            const firstBookingId = pendingPayment?.createdBookingIds?.[0]?.toString();
+            if (pendingPayment?.status !== "approved" || !firstBookingId) {
+                return sendPaymentRedirect(
+                    res,
+                    `${frontendUrl}/checkout/error?paymentId=${encodeURIComponent(orderId)}&error=confirmation_pending`,
+                    "Booking confirmation pending",
+                );
+            }
             return sendPaymentRedirect(
                 res,
                 `${frontendUrl}/checkout/success?paymentId=${encodeURIComponent(orderId)}&bookingId=${encodeURIComponent(firstBookingId)}`,
                 "Payment Successful",
             );
         } catch (error) {
-            console.error("Halkbank callback error:", error);
+            console.error("Halkbank callback error:", orderId, error);
             return sendPaymentRedirect(
                 res,
-                `${frontendUrl}/checkout/error?error=internal_error`,
+                `${frontendUrl}/checkout/error?paymentId=${encodeURIComponent(orderId || "")}&error=internal_error`,
                 "Payment Failed",
             );
         }
