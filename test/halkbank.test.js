@@ -61,3 +61,34 @@ test("a signed callback creates one booking and a repeated callback returns its 
     assert.equal(payment.status, "approved");
     assert.equal(bookings, 1);
 });
+
+test("signed checkout returns to the active API even with stale service settings", async () => {
+    const old = "https://idotours-api.onrender.com/";
+    const active = "https://idotours-api-cb7k.onrender.com";
+    const deps = {
+        crypto, dotenv: { config() {} }, stripe: () => ({}),
+        "../functions/halkbank-hash": require("../functions/halkbank-hash"),
+        "../functions/responses": require("../functions/responses"),
+        "../models/PendingPayment": { async create() {} },
+    };
+    const env = {
+        HALKBANK_STORE_KEY: "test", HALKBANK_CLIENT_ID: "demo",
+        HALKBANK_GATEWAY_URL: "https://bank.example",
+        HALKBANK_CALLBACK_BASE_URL: old, API_URL: old, BACKEND_URL: old,
+    };
+    const sandbox = { URL, module: {}, require: name => deps[name] || {}, process: { env } };
+    require("node:vm").runInNewContext(
+        require("node:fs").readFileSync(require.resolve("../controllers/payment-controller"), "utf8"), sandbox,
+    );
+    const initiate = sandbox.module.exports.initiateHalkbankPayment;
+    const req = { body: { amount: 10, bookingRequests: [{ body: { total_price: 10 } }] } };
+    const res = { status() { return this; }, json(payload) { return payload; } };
+    for (const config of [{}, { HALKBANK_CALLBACK_BASE_URL: "", RENDER_EXTERNAL_URL: active }]) {
+        Object.assign(env, config);
+        const { data: { fields } } = await initiate(req, res);
+        assert.equal(fields.okUrl, active + "/payment/halkbank/callback");
+        assert.equal(fields.failUrl, fields.okUrl);
+        assert.equal(fields.refreshtime, "1");
+        assert.ok(verifyHalkbankCallbackHash(fields, "test"));
+    }
+});
