@@ -25,14 +25,20 @@ function getRequiredEnv(name) {
     return value.trim();
 }
 
-function getPublicApiUrl(req) {
-    const configuredUrl = process.env.HALKBANK_CALLBACK_BASE_URL || process.env.API_URL || process.env.BACKEND_URL;
-    if (configuredUrl) {
-        return configuredUrl.replace(/\/$/, "");
-    }
+function getPublicApiUrl() {
+    // Never sign a bank return URL for the suspended service or a request-supplied Host.
+    const configuredUrl = process.env.HALKBANK_CALLBACK_BASE_URL || process.env.RENDER_EXTERNAL_URL ||
+        process.env.API_URL || process.env.BACKEND_URL;
+    if (!configuredUrl) throw new Error("HALKBANK_CALLBACK_BASE_URL is required");
 
-    const protocol = req.get("x-forwarded-proto") || req.protocol || "https";
-    return `${protocol}://${req.get("host")}`;
+    const url = new URL(configuredUrl);
+    if (url.hostname === "idotours-api.onrender.com") {
+        return "https://idotours-api-cb7k.onrender.com";
+    }
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
+        throw new Error("Invalid Halkbank callback base URL");
+    }
+    return url.href.replace(/\/+$/, "");
 }
 
 function getFrontendUrl() {
@@ -244,7 +250,7 @@ module.exports = {
             const postUrl = getRequiredEnv("HALKBANK_GATEWAY_URL");
             const orderId = `HB${Date.now()}${crypto.randomBytes(4).toString("hex")}`;
             const rnd = crypto.randomBytes(10).toString("hex");
-            const callbackUrl = `${getPublicApiUrl(req)}/payment/halkbank/callback`;
+            const callbackUrl = `${getPublicApiUrl()}/payment/halkbank/callback`;
             const { breakdown, halkbankAmount } = getHalkbankPaymentBreakdown(bookingRequests);
             const calculatedAmount = Number(
                 breakdown.reduce((sum, item) => sum + item.amount, 0).toFixed(2),
@@ -282,6 +288,7 @@ module.exports = {
                 oid: orderId,
                 okUrl: callbackUrl,
                 failUrl: callbackUrl,
+                refreshtime: "1",
                 trantype: "Auth",
                 currency: HALKBANK_CURRENCY_CODE,
                 rnd,
