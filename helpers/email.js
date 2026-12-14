@@ -1,4 +1,5 @@
 require("dotenv").config();
+const { bookingMailTransport } = require("./booking-mail");
 const nodemailer = require('nodemailer');
 const { generateETicket } = require("./pdf");
 const moment = require("moment-timezone");
@@ -169,7 +170,7 @@ const sendBookingReceiptEmail = async (receipt_url, passengerEmail, language) =>
 const sendBookingConfirmationEmailWithAttachment = async (
   booking,
   language = 'en',
-  { transport = transporter, from = process.env.EMAIL_FROM, storeFiles = true } = {}
+  { transport = bookingMailTransport(transporter), from = process.env.EMAIL_FROM, storeFiles = true } = {}
 ) => {
   try {
     if (!booking?.passengers || booking.passengers.length === 0) {
@@ -1020,7 +1021,7 @@ const sendOperatorBookingNotification = async (booking, operator) => {
       `
     };
 
-    const info = await transporter.sendMail(mailOptions);
+    const info = await bookingMailTransport(transporter).sendMail(mailOptions);
 
     return {
       success: true,
